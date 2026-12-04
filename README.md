@@ -4,7 +4,7 @@ Connects a Laravel store to [Aisenger](https://aisenger.com), the WhatsApp AI as
 
 Your database does not change. You map your own models in one class, and the package does the rest: signed API routes for the Hub, and order and stock updates sent to it.
 
-**Requirements:** PHP 8.2 or newer, Laravel 11 or 12, a working queue and cache, and the store reachable on a public `https://` address.
+**Requirements:** PHP 8.1 or newer, Laravel 10, 11 or 12, a working queue and cache, and the store reachable on a public `https://` address.
 
 ## Contents
 
