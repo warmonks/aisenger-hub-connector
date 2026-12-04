@@ -1,0 +1,76 @@
+<?php
+
+namespace App\Hub;
+
+use Aisenger\HubConnector\Contracts\Commerce;
+use Aisenger\HubConnector\Exceptions\NotFoundException;
+use Aisenger\HubConnector\Support\Hub;
+
+/**
+ * Your store as the Aisenger Hub sees it. Map your own models here; the shapes are in
+ * vendor/aisenger/hub-connector/README.md. Money uses Hub::money(), dates Hub::date(),
+ * phone numbers Hub::phone().
+ */
+class HubCommerce implements Commerce
+{
+    public function capabilities(): array
+    {
+        return [
+            'checkoutLink' => true,
+            'orderLookup' => true,
+            'codConfirm' => true,
+            'cancelOrder' => true,
+        ];
+    }
+
+    public function listProducts(?string $cursor): array
+    {
+        // Example with an Eloquent Product model and id-based pages of 100:
+        // $page = \App\Models\Product::query()
+        //     ->when($cursor, fn ($q) => $q->where('id', '>', (int) $cursor))
+        //     ->orderBy('id')->limit(100)->get();
+        // return [
+        //     'items' => $page->map(fn ($p) => $this->product($p))->all(),
+        //     'nextCursor' => $page->count() === 100 ? (string) $page->last()->id : null,
+        // ];
+        return ['items' => [], 'nextCursor' => null];
+    }
+
+    public function getProduct(string $id): array
+    {
+        throw new NotFoundException('Product not found');
+    }
+
+    public function checkStock(string $productId, ?string $variantId): array
+    {
+        throw new NotFoundException('Product not found');
+    }
+
+    public function checkoutLink(array $items, ?array $customer, ?string $reference = null): array
+    {
+        // Build a cart for these items, keep $reference on the order it creates (returned as
+        // 'hubReference' in getOrder), and return your checkout URL, e.g.
+        // return ['url' => route('checkout', ['cart' => $cart->token]), 'total' => Hub::money($cart->total), 'expiresAt' => null];
+        throw new NotFoundException('Checkout is not set up yet');
+    }
+
+    public function getOrder(string $id): array
+    {
+        throw new NotFoundException('Order not found');
+    }
+
+    public function findOrdersByPhone(string $phone): array
+    {
+        return [];
+    }
+
+    public function confirmCodOrder(string $id): void
+    {
+        throw new NotFoundException('Order not found');
+    }
+
+    public function cancelOrder(string $id, string $reason): void
+    {
+        throw new NotFoundException('Order not found');
+    }
+}
