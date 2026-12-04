@@ -1,17 +1,69 @@
 # aisenger/hub-connector
 
-Connects a Laravel store to the Aisenger Hub, so its WhatsApp assistant can find products, check live stock, send checkout links and look up orders with their delivery and shipping status. Your tables do not change: you map your own models in one class.
+Connects a Laravel store to [Aisenger](https://aisenger.com), the WhatsApp AI assistant. Once connected, your customers can chat with your store on WhatsApp: the assistant finds products, checks live price and stock, sends a checkout link where they pay on your own website, and tells them about their order, delivery and tracking.
 
-## Install
+Your database does not change. You map your own models in one class, and the package does the rest: signed API routes for the Hub, and order and stock updates sent to it.
+
+**Requirements:** PHP 8.2 or newer, Laravel 11 or 12, a working queue and cache, and the store reachable on a public `https://` address.
+
+## Contents
+
+- [How it works](#how-it-works)
+- [Setup, step by step](#setup-step-by-step)
+- [Checklist before going live](#checklist-before-going-live)
+- [Troubleshooting](#troubleshooting)
+- [Updating](#updating)
+- Reference: [routes](#how-the-hub-talks-to-the-app), [data shapes](#shapes), [events](#events)
+
+## How it works
+
+```
+Customer on WhatsApp ──► Aisenger (AI) ──signed request──► your store /hub/v1/...
+                                                            products, stock, checkout link, orders
+Customer pays on your website (your checkout, your payment gateway)
+Your store ──signed event──► Aisenger ──► WhatsApp: "Order confirmed ✅", shipped, delivered…
+```
+
+The assistant never takes payment in chat: it sends your checkout link, and your site handles payment as it does today.
+
+## Setup, step by step
+
+### Step 1. Install the package
+
+Run these in your Laravel project's folder (the one with `artisan` and `composer.json`), on your development machine first.
+
+If the package is on Packagist:
 
 ```bash
 composer require aisenger/hub-connector
 php artisan hub:install
 ```
 
-`hub:install` publishes `config/hub.php` and creates `app/Hub/HubCommerce.php`.
+If Composer says it cannot find the package, install it straight from GitHub. Add this to your `composer.json`, at the top level next to `"require"`:
 
-1. In Aisenger, open **Settings → Integrations → Connect a Laravel app**, enter this app's https address, and copy the three lines into `.env`:
+```json
+"repositories": [
+    { "type": "vcs", "url": "https://github.com/warmonks/aisenger-hub-connector" }
+],
+```
+
+then run:
+
+```bash
+composer require aisenger/hub-connector:^1.1
+php artisan hub:install
+```
+
+`hub:install` creates two files:
+
+- `config/hub.php`, the settings (all read from `.env`)
+- `app/Hub/HubCommerce.php`, where you map your store (step 3)
+
+### Step 2. Connect the store in Aisenger
+
+1. In Aisenger, open **Settings → Integrations → Connect a Laravel app**.
+2. Enter your store's address, for example `https://shop.example.com`. The Hub calls `https://shop.example.com/hub/v1/...`, so it must be public and use https.
+3. Aisenger shows three lines. Copy them into your `.env`:
 
    ```dotenv
    HUB_URL=https://api.aisenger.com
@@ -19,11 +71,153 @@ php artisan hub:install
    HUB_SECRET=hs_…
    ```
 
-   The secret is shown once. If it is lost, use **New keys** in Aisenger.
+   The secret is shown only once. If you lose it, click **New keys** in Aisenger and copy the new lines. Never commit the secret to git.
 
-2. Fill in `app/Hub/HubCommerce.php` (shapes below).
-3. Click **Test connection** in Aisenger.
-4. Add the `SendsHubEvents` trait to your product and order models (below), and run a queue worker.
+4. If you cache your config, run `php artisan config:clear` (or `config:cache` again) so Laravel reads the new values.
+
+### Step 3. Map your store in `app/Hub/HubCommerce.php`
+
+This is the main work. The file has one method per thing the assistant can ask for. Fill each one from your own models and return the shapes in [Shapes](#shapes). Three helpers keep the formats right:
+
+| Helper                       | Example                     | Gives                                       |
+| ---------------------------- | --------------------------- | ------------------------------------------- |
+| `Hub::money($amount, 'INR')` | `Hub::money(1299.50)`       | `['amount' => 129950, 'currency' => 'INR']` |
+| `Hub::date($carbon)`         | `Hub::date($p->updated_at)` | ISO 8601 date                               |
+| `Hub::phone($text)`          | `Hub::phone('98765 43210')` | `+919876543210`                             |
+
+| Method                                        | What to return                                                                         |
+| --------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `capabilities()`                              | Which features your store supports (set a feature to `false` if you have not built it) |
+| `listProducts($cursor)`                       | Your products, 100 at a time, for the assistant's catalog                              |
+| `getProduct($id)`                             | One product with its variants                                                          |
+| `checkStock($productId, $variantId)`          | Live stock and price, read from the database now                                       |
+| `checkoutLink($items, $customer, $reference)` | A checkout URL with the cart already filled (see below)                                |
+| `getOrder($id)`, `findOrdersByPhone($phone)`  | Orders with payment, delivery and shipping                                             |
+| `confirmCodOrder($id)`                        | Mark a cash-on-delivery order confirmed by the customer                                |
+| `cancelOrder($id, $reason)`                   | Cancel an order (only called after your staff approve it in Aisenger)                  |
+
+Throw `Aisenger\HubConnector\Exceptions\NotFoundException` when an id does not exist.
+
+A product mapping usually looks like this:
+
+```php
+use App\Models\Product;
+use Aisenger\HubConnector\Exceptions\NotFoundException;
+use Aisenger\HubConnector\Support\Hub;
+
+public function listProducts(?string $cursor): array
+{
+    $page = Product::query()
+        ->when($cursor, fn ($q) => $q->where('id', '>', (int) $cursor))
+        ->orderBy('id')->limit(100)->get();
+
+    return [
+        'items' => $page->map(fn (Product $p) => $this->product($p))->all(),
+        'nextCursor' => $page->count() === 100 ? (string) $page->last()->id : null,
+    ];
+}
+
+public function getProduct(string $id): array
+{
+    $product = Product::find($id) ?? throw new NotFoundException('Product not found');
+    return $this->product($product);
+}
+
+private function product(Product $p): array
+{
+    return [
+        'id' => (string) $p->id,
+        'title' => $p->name,
+        'description' => strip_tags((string) $p->description),
+        'images' => [asset('storage/'.$p->image)],
+        'category' => $p->category?->name,
+        'url' => route('products.show', $p),
+        'price' => Hub::money($p->price),
+        'variants' => [[
+            'id' => (string) $p->id, 'title' => 'Default', 'sku' => $p->sku,
+            'price' => Hub::money($p->price), 'compareAtPrice' => null,
+            'inStock' => $p->stock > 0, 'quantity' => $p->stock,
+            'attributes' => [],
+        ]],
+        'active' => (bool) $p->is_active,
+        'updatedAt' => Hub::date($p->updated_at),
+    ];
+}
+```
+
+Products with sizes or colours return one entry per variant in `variants`.
+
+#### The checkout link
+
+When a customer wants to buy, the Hub calls `checkoutLink` with the items (`productId`, `variantId`, `quantity`), the customer's phone and name, and a `$reference`. Your store needs a URL that opens checkout with that cart already filled. A common way:
+
+1. Save the cart: create a row (for example in a `hub_carts` table) with the items, the customer's phone and `$reference`, and a random token.
+2. Add a web route such as `/whatsapp-cart/{token}` that loads that cart into the visitor's session and redirects to your normal checkout page.
+3. When checkout creates the order, store `$reference` on it (for example in an `orders.hub_reference` column) and return it as `hubReference` from `getOrder`. This is how Aisenger links the order to the WhatsApp chat it came from.
+4. Return the link:
+
+```php
+return [
+    'url' => route('whatsapp-cart', $cart->token),
+    'total' => Hub::money($cart->total),
+    'expiresAt' => null, // or an ISO date if your carts expire
+];
+```
+
+The customer enters the address and pays on your site, exactly as they do today.
+
+### Step 4. Test the connection
+
+Click **Test connection** in Aisenger. It calls your store and shows what it supports. When it passes, Aisenger syncs your catalog: open **Catalog** to see your products arrive.
+
+### Step 5. Send updates to Aisenger
+
+So that stock stays fresh and customers get "Order confirmed", "Shipped" and "Delivered" messages, add the `SendsHubEvents` trait to your Product and Order models and say which events a change means. See [Events](#events) for the code.
+
+Events go out through your queue, so a queue worker must be running:
+
+```bash
+php artisan queue:work
+```
+
+In production, keep it running with Supervisor (or your host's queue worker setting), as you do for any Laravel queue.
+
+### Step 6. Turn it on in Aisenger
+
+In Aisenger, turn on the shopping tools on **AI Assistant → Tools**, and the order messages on **Automations**. Try it from your own phone first: ask for a product, ask for the price, and ask to buy it.
+
+## Checklist before going live
+
+- [ ] `HUB_URL`, `HUB_KEY` and `HUB_SECRET` are set in the production `.env`, and config is re-cached.
+- [ ] `https://your-store/hub/v1/ping` is reachable from the internet. A firewall, Cloudflare rule or basic-auth must not block `/hub/v1/*`.
+- [ ] The server clock is correct (NTP on). Signed requests more than 5 minutes off are refused.
+- [ ] The cache works and is shared by all your servers (Redis or database). It is used to block replayed requests.
+- [ ] A queue worker is running, so events reach Aisenger.
+- [ ] **Test connection** passes, and the products in Aisenger's Catalog look right (prices, stock, images).
+- [ ] A test order placed through a WhatsApp checkout link shows up in Aisenger's **Orders** page, linked to the chat.
+
+## Troubleshooting
+
+| What you see                                           | Usually means                                                                                                             |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `Could not find package aisenger/hub-connector`        | Not on Packagist yet: add the GitHub `repositories` entry from step 1.                                                    |
+| Test connection: "Unknown key" or "Bad signature"      | `HUB_KEY` / `HUB_SECRET` do not match Aisenger. Copy them again (or click **New keys**), then `php artisan config:clear`. |
+| Test connection: "The request is too old"              | The server clock is wrong. Turn on NTP.                                                                                   |
+| Test connection: "Could not reach the app"             | The address is wrong, not https, or a firewall or Cloudflare rule blocks `/hub/v1`.                                       |
+| Test connection: "The hub connector is not configured" | `HUB_KEY` and `HUB_SECRET` are missing from `.env`, or the config cache is old: `php artisan config:clear`.               |
+| Test connection: "The app answered 404"                | Routes are cached from before the install: `php artisan route:clear`.                                                     |
+| Catalog stays empty                                    | `listProducts` returns no items, or `active` is false. Check `storage/logs/laravel.log`.                                  |
+| Orders or stock changes do not reach Aisenger          | No queue worker is running, or the model has no `SendsHubEvents` trait. Failed jobs are in `php artisan queue:failed`.    |
+
+## Updating
+
+```bash
+composer update aisenger/hub-connector
+```
+
+Versions follow semver: updates within `1.x` never need changes to your `HubCommerce.php`.
+
+---
 
 ## How the Hub talks to the app
 
@@ -141,7 +335,7 @@ Hub::event('shipment.updated', $order->id, ['order' => app(\App\Hub\HubCommerce:
 
 Events go out on your queue (`HUB_QUEUE`, `HUB_QUEUE_CONNECTION`) and are retried for about a day if the Hub cannot be reached. Nothing is sent until `HUB_KEY` and `HUB_SECRET` are set.
 
-## Tests
+## Tests (package developers)
 
 ```bash
 composer install
