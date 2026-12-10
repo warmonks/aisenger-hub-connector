@@ -9,7 +9,7 @@ use Aisenger\HubConnector\Contracts\Commerce;
 class HubConnectorServiceProvider extends ServiceProvider
 {
     /** Reported to the Hub in the ping, shown on its Integrations page. */
-    public const VERSION = '1.1.0';
+    public const VERSION = '1.3.0';
 
     public function register(): void
     {

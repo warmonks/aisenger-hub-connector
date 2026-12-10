@@ -12,6 +12,8 @@ Route::prefix(config('hub.route_prefix', 'hub/v1'))
         Route::get('products/{id}', [HubController::class, 'product']);
         Route::get('stock', [HubController::class, 'stock']);
         Route::post('checkout-link', [HubController::class, 'checkoutLink']);
+        Route::get('checkout-fields', [HubController::class, 'checkoutFields']);
+        Route::post('delivery-check', [HubController::class, 'deliveryCheck']);
         Route::get('orders', [HubController::class, 'orders']);
         Route::get('orders/{id}', [HubController::class, 'order']);
         Route::post('orders/{id}/confirm-cod', [HubController::class, 'confirmCod']);

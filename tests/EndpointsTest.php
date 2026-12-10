@@ -9,9 +9,9 @@ class EndpointsTest extends TestCase
         $this->hubCall('GET', '/hub/v1/ping')
             ->assertOk()
             ->assertExactJson([
-                'app' => ['name' => 'Test store', 'version' => '1.1.0'],
+                'app' => ['name' => 'Test store', 'version' => '1.3.0'],
                 'capabilities' => ['commerce'],
-                'commerce' => ['checkoutLink' => true, 'orderLookup' => true, 'codConfirm' => true, 'cancelOrder' => false],
+                'commerce' => ['checkoutLink' => true, 'orderLookup' => true, 'codConfirm' => true, 'cancelOrder' => false, 'checkoutFields' => false, 'deliveryCheck' => false],
             ]);
     }
 

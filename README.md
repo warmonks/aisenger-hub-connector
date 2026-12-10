@@ -166,6 +166,59 @@ return [
 
 The customer enters the address and pays on your site, exactly as they do today.
 
+#### Optional: checkout fields and delivery check (1.3.0+)
+
+Skip this if your checkout needs nothing beyond the items. Without it, everything above works exactly as before.
+
+**Checkout fields.** If your store needs extra details, declare them, and the assistant asks the customer for them. Examples: a delivery date, a pincode, the message on a cake. Nothing is built into Aisenger for one kind of shop: you name the fields.
+
+- **Product fields** belong to one product, such as the message on a cake. Add `'fields' => [Hub::field(...)]` to the product array.
+- **Checkout fields** are asked once per order, such as the delivery date. Return them from `checkoutFields()`.
+
+**Fields never change the price.** If an option changes the price (eggless, 2 kg, heart shape), make it a **variant**, so your store prices it.
+
+```php
+use Aisenger\HubConnector\Contracts\CheckoutFields;
+use Aisenger\HubConnector\Contracts\ChecksDelivery;
+
+class HubCommerce implements Commerce, CheckoutFields, ChecksDelivery
+{
+    public function checkoutFields(): array
+    {
+        return [
+            Hub::field('deliveryDate', 'Delivery date', 'date', true, ['maxDaysAhead' => 30]),
+            Hub::field('timeSlot', 'Delivery time', 'time_slot', true),   // slots come from checkDelivery()
+            Hub::field('pincode', 'Pincode', 'postal_code', true),
+            Hub::field('location', 'Delivery location', 'location'),       // a location the customer shared on WhatsApp
+        ];
+    }
+
+    public function checkoutLinkWithFields(array $items, ?array $customer, ?string $reference, array $fields): array
+    {
+        // Like checkoutLink(), and also save $fields (by key) and each $items[n]['fields']
+        // with the cart, so your checkout page can fill them in.
+    }
+
+    public function checkDelivery(array $query): array
+    {
+        // $query may have postalCode, location, date (YYYY-MM-DD) and items.
+        return [
+            'deliverable' => true,
+            'earliestDate' => '2026-12-08',
+            'slots' => [Hub::option('16-18', '4–6 PM')],
+            'charge' => Hub::money(50),
+            'message' => 'Same-day orders close at 2 PM',
+        ];
+    }
+}
+```
+
+- When you implement `CheckoutFields`, the Hub calls `checkoutLinkWithFields()` instead of `checkoutLink()`. Keep `checkoutLink()`, because the interface still needs it.
+- Values arrive by field key. Their form is already checked: a known key, text up to 200 characters, a number, true/false, or a location. Still check them against your own rules, as you would any form input.
+- **Time slots always come live from `checkDelivery()`**, never from a fixed list, so a slot that is full is never offered.
+- The assistant uses your delivery answer word for word. It never guesses delivery areas, dates or charges.
+- `Hub::field()` throws straight away for a wrong key, type or setting, so a mistake shows up in your code, not in a chat.
+
 ### Step 4. Test the connection
 
 Click **Test connection** in Aisenger. It calls your store and shows what it supports. When it passes, Aisenger syncs your catalog: open **Catalog** to see your products arrive.
@@ -223,17 +276,19 @@ Versions follow semver: updates within `1.x` never need changes to your `HubComm
 
 The Hub calls these routes, each signed with the shared secret (the package checks it):
 
-| Route                                  | Your method                                                                  |
-| -------------------------------------- | ---------------------------------------------------------------------------- |
-| `GET /hub/v1/ping`                     | `capabilities()`                                                             |
-| `GET /hub/v1/products?cursor=`         | `listProducts(?string $cursor)`                                              |
-| `GET /hub/v1/products/{id}`            | `getProduct(string $id)`                                                     |
-| `GET /hub/v1/stock?product=&variant=`  | `checkStock(string $productId, ?string $variantId)`                          |
-| `POST /hub/v1/checkout-link`           | `checkoutLink(array $items, ?array $customer, ?string $reference)`           |
-| `GET /hub/v1/orders/{id}`              | `getOrder(string $id)`                                                       |
-| `GET /hub/v1/orders?phone=`            | `findOrdersByPhone(string $phone)`                                           |
-| `POST /hub/v1/orders/{id}/confirm-cod` | `confirmCodOrder(string $id)`                                                |
-| `POST /hub/v1/orders/{id}/cancel`      | `cancelOrder(string $id, string $reason)` (only after a manager approved it) |
+| Route                                  | Your method                                                                                                                             |
+| -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /hub/v1/ping`                     | `capabilities()`                                                                                                                        |
+| `GET /hub/v1/products?cursor=`         | `listProducts(?string $cursor)`                                                                                                         |
+| `GET /hub/v1/products/{id}`            | `getProduct(string $id)`                                                                                                                |
+| `GET /hub/v1/stock?product=&variant=`  | `checkStock(string $productId, ?string $variantId)`                                                                                     |
+| `POST /hub/v1/checkout-link`           | `checkoutLink(array $items, ?array $customer, ?string $reference)`, or `checkoutLinkWithFields(…, array $fields)` with `CheckoutFields` |
+| `GET /hub/v1/checkout-fields`          | `checkoutFields()` with `CheckoutFields` (otherwise an empty list)                                                                      |
+| `POST /hub/v1/delivery-check`          | `checkDelivery(array $query)` with `ChecksDelivery` (otherwise 501)                                                                     |
+| `GET /hub/v1/orders/{id}`              | `getOrder(string $id)`                                                                                                                  |
+| `GET /hub/v1/orders?phone=`            | `findOrdersByPhone(string $phone)`                                                                                                      |
+| `POST /hub/v1/orders/{id}/confirm-cod` | `confirmCodOrder(string $id)`                                                                                                           |
+| `POST /hub/v1/orders/{id}/cancel`      | `cancelOrder(string $id, string $reason)` (only after a manager approved it)                                                            |
 
 Throw `Aisenger\HubConnector\Exceptions\NotFoundException` for an unknown id.
 
@@ -260,10 +315,17 @@ Money is always integer minor units with the currency: `Hub::money(1299.50, 'INR
         'inStock' => true, 'quantity' => 3,                                 // quantity null if not counted
         'attributes' => ['colour' => 'Red', 'size' => 'Free size'],
     ]],
+    'fields' => [Hub::field('cakeMessage', 'Message on the cake', 'text', false, ['maxLength' => 30])], // optional, 1.3.0+
     'active' => true,
     'updatedAt' => Hub::date($product->updated_at),
 ]
 ```
+
+**Field** (1.3.0+, build it with `Hub::field()`): `['key', 'label', 'type', 'required']` plus, as needed, `hint`, `options` (select), `maxLength` (text, at most 200), `min`/`max` (number), `minDaysAhead`/`maxDaysAhead` (date). Types: `text`, `number`, `boolean`, `select`, `date`, `time_slot`, `postal_code`, `location`. At most 10 per product and 10 per checkout.
+
+**Field values** arrive by key: strings (dates `YYYY-MM-DD`, a slot as its `value`), numbers, booleans, or a location `['latitude', 'longitude', 'name', 'address']`.
+
+**Delivery check answer:** `['deliverable' => bool, 'earliestDate' => 'YYYY-MM-DD' or null, 'dates' => [...] (optional), 'slots' => [Hub::option('16-18', '4–6 PM')] (optional), 'charge' => Hub::money(…) or null, 'message' => string or null]`.
 
 **Stock:** `['productId', 'variantId', 'inStock', 'quantity', 'price', 'checkedAt']`, read live.
 

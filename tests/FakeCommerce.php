@@ -15,6 +15,9 @@ class FakeCommerce implements Commerce
     /** @var list<?string> References the Hub sent with checkout links. */
     public static array $references = [];
 
+    /** @var list<list<array<string, mixed>>> Items each checkout link received. */
+    public static array $items = [];
+
     public function capabilities(): array
     {
         return ['checkoutLink' => true, 'orderLookup' => true, 'codConfirm' => true, 'cancelOrder' => false];
@@ -60,6 +63,7 @@ class FakeCommerce implements Commerce
     public function checkoutLink(array $items, ?array $customer, ?string $reference = null): array
     {
         self::$references[] = $reference;
+        self::$items[] = $items;
 
         return ['url' => 'https://store.example.com/checkout/abc', 'total' => Hub::money(4999 * $items[0]['quantity']), 'expiresAt' => null];
     }
