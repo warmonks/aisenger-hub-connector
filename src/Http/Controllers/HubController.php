@@ -5,10 +5,13 @@ namespace Aisenger\HubConnector\Http\Controllers;
 use Closure;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Routing\Controller;
 use Aisenger\HubConnector\Contracts\CheckoutFields;
 use Aisenger\HubConnector\Contracts\ChecksDelivery;
 use Aisenger\HubConnector\Contracts\Commerce;
+use Aisenger\HubConnector\Contracts\PlacesOrders;
+use Aisenger\HubConnector\Exceptions\CannotPlaceOrderException;
 use Aisenger\HubConnector\Exceptions\NotFoundException;
 use Aisenger\HubConnector\HubConnectorServiceProvider;
 use Aisenger\HubConnector\Support\FieldValues;
@@ -35,6 +38,7 @@ class HubController extends Controller
                 // From the interfaces the class implements, so they cannot be claimed by mistake.
                 'checkoutFields' => $commerce instanceof CheckoutFields,
                 'deliveryCheck' => $commerce instanceof ChecksDelivery,
+                'placesOrders' => $commerce instanceof PlacesOrders,
             ];
         }
 
@@ -119,6 +123,59 @@ class HubController extends Controller
         return $this->answer(fn () => $commerce->checkDelivery($query));
     }
 
+    public function orderQuote(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            ...$this->itemRules(),
+            ...$this->customerRules(false),
+            'items' => ['required', 'array', 'min:1', 'max:50'],
+            'customer' => ['nullable', 'array'],
+            'fields' => ['nullable', 'array', $this->fieldValuesRule()],
+        ]);
+        $commerce = $this->placer();
+        if ($commerce instanceof JsonResponse) {
+            return $commerce;
+        }
+        $customer = isset($data['customer']) ? $this->customer($data['customer']) : null;
+
+        return $this->answer(fn () => $commerce->quoteOrder(
+            $this->items($data['items'], true),
+            $customer,
+            $data['fields'] ?? [],
+        ));
+    }
+
+    public function placeOrder(Request $request): JsonResponse
+    {
+        $data = $request->validate([
+            ...$this->itemRules(),
+            ...$this->customerRules(true),
+            'items' => ['required', 'array', 'min:1', 'max:50'],
+            'customer' => ['required', 'array'],
+            'fields' => ['nullable', 'array', $this->fieldValuesRule()],
+            'reference' => ['required', 'string', 'max:100'],
+            'paymentMethod' => ['required', 'in:cod,prepaid'],
+            'quoteId' => ['required', 'string', 'max:200'],
+        ]);
+        $commerce = $this->placer();
+        if ($commerce instanceof JsonResponse) {
+            return $commerce;
+        }
+
+        // One order per reference: a retry waits for the first call rather than racing it.
+        // The store still keeps the reference on the order, so a later retry finds it.
+        return Cache::lock('hub-place-order:'.$data['reference'], 30)->block(20, fn () => $this->answer(
+            fn () => $commerce->placeOrder(
+                $this->items($data['items'], true),
+                $this->customer($data['customer']),
+                $data['reference'],
+                $data['fields'] ?? [],
+                $data['paymentMethod'],
+                $data['quoteId'],
+            ),
+        ));
+    }
+
     public function order(string $id): JsonResponse
     {
         return $this->answer(fn (Commerce $c) => $c->getOrder($id));
@@ -165,6 +222,65 @@ class HubController extends Controller
         ];
     }
 
+    /**
+     * The customer for a quote or an order. Placing needs a name and a full address; a quote
+     * may have only a pincode, or nothing.
+     *
+     * @return array<string, list<mixed>>
+     */
+    private function customerRules(bool $placing): array
+    {
+        $part = ['nullable', 'string', 'max:200'];
+        $needed = $placing ? ['required', 'string', 'max:200'] : $part;
+
+        return [
+            'customer.phone' => ['required_with:customer', 'string', 'max:20'],
+            'customer.name' => $needed,
+            'customer.address' => [$placing ? 'required' : 'nullable', 'array'],
+            'customer.address.line1' => $needed,
+            'customer.address.line2' => $part,
+            'customer.address.landmark' => $part,
+            'customer.address.city' => $needed,
+            'customer.address.state' => $part,
+            'customer.address.postalCode' => [$placing ? 'required' : 'nullable', 'string', 'min:3', 'max:12'],
+        ];
+    }
+
+    /**
+     * Only the known keys of the customer and the address.
+     *
+     * @param  array<string, mixed>  $customer
+     * @return array<string, mixed>
+     */
+    private function customer(array $customer): array
+    {
+        $address = null;
+        if (isset($customer['address']) && is_array($customer['address'])) {
+            $address = [];
+            foreach (['line1', 'line2', 'landmark', 'city', 'state', 'postalCode'] as $key) {
+                $value = $customer['address'][$key] ?? null;
+                $address[$key] = $value === null ? null : (string) $value;
+            }
+        }
+
+        return [
+            'phone' => (string) $customer['phone'],
+            'name' => isset($customer['name']) ? (string) $customer['name'] : null,
+            'address' => $address,
+        ];
+    }
+
+    /** The store, if it places orders; otherwise the 501 answer for the Hub. */
+    private function placer(): PlacesOrders|JsonResponse
+    {
+        $commerce = $this->commerce();
+        if (! $commerce instanceof PlacesOrders) {
+            return response()->json(['message' => 'This store does not place orders from the Hub'], 501);
+        }
+
+        return $commerce;
+    }
+
     private function fieldValuesRule(): Closure
     {
         return function (string $attribute, mixed $value, Closure $fail) {
@@ -204,6 +320,11 @@ class HubController extends Controller
             return response()->json($work($this->commerce()));
         } catch (NotFoundException $e) {
             return response()->json(['message' => $e->getMessage() ?: 'Not found'], 404);
+        } catch (CannotPlaceOrderException $e) {
+            return response()->json([
+                'message' => $e->getMessage() ?: 'This order cannot be placed',
+                'code' => $e->reason,
+            ], 409);
         }
     }
 

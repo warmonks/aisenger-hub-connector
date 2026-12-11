@@ -218,6 +218,71 @@ class HubCommerce implements Commerce, CheckoutFields, ChecksDelivery
 - **Time slots always come live from `checkDelivery()`**, never from a fixed list, so a slot that is full is never offered.
 - The assistant uses your delivery answer word for word. It never guesses delivery areas, dates or charges.
 - `Hub::field()` throws straight away for a wrong key, type or setting, so a mistake shows up in your code, not in a chat.
+- **`$fields` may be empty or miss any key.** Read every value with `$fields['key'] ?? null`. With no values, `checkoutLinkWithFields()` must still make the same link `checkoutLink()` would.
+
+#### Optional: place orders in chat (1.4.0+)
+
+Skip this if customers should always finish on your checkout page. Without it, the assistant sends the checkout link as before.
+
+With it, and with **Place orders in chat** turned on in Aisenger, the assistant does this:
+
+1. It asks for everything the order needs: the items, your checkout and product fields, the delivery address, and cash on delivery or online payment.
+2. It asks your store for a **quote**, then shows the customer exactly your figures with **Confirm** and **Change** buttons.
+3. When the customer taps **Confirm**, it asks your store to **place** the order.
+   - **Cash on delivery:** the order is created and counts as confirmed.
+   - **Online payment:** you create the order unpaid and return your payment gateway's link for it. The customer pays on your page; card details never reach Aisenger.
+
+If placing fails, the customer gets your checkout link instead.
+
+```php
+use Aisenger\HubConnector\Contracts\PlacesOrders;
+use Aisenger\HubConnector\Exceptions\CannotPlaceOrderException;
+
+class HubCommerce implements Commerce, CheckoutFields, ChecksDelivery, PlacesOrders
+{
+    public function quoteOrder(array $items, ?array $customer, array $fields): array
+    {
+        // Price the cart with your own cart code: the same prices, delivery charge,
+        // coupons and tax as your website. Save nothing.
+        // $customer['address'] may have only postalCode at this point.
+        return [
+            'quoteId' => $quoteId,                 // you get it back in placeOrder()
+            'expiresAt' => now()->addMinutes(15)->toIso8601String(),
+            'lines' => [[
+                'productId' => '2512', 'variantId' => '1kg', 'title' => 'Plum Kunafa Cheese Cake (1kg)',
+                'quantity' => 1, 'unitPrice' => Hub::money(1520), 'total' => Hub::money(1520),
+            ]],
+            'subtotal' => Hub::money(1520),
+            'deliveryCharge' => Hub::money(50),    // or null
+            'discount' => null,
+            'tax' => null,
+            'total' => Hub::money(1570),
+            'paymentMethods' => ['cod', 'prepaid'], // what this order may use
+            'problems' => [],                      // or [['code' => 'not_deliverable', 'message' => 'We do not deliver to 110001']]
+        ];
+    }
+
+    public function placeOrder(array $items, array $customer, string $reference, array $fields, string $paymentMethod, string $quoteId): array
+    {
+        // 1. Same $reference again (a retry)? Return that order; never make a second one.
+        // 2. Check the cart still matches the quote. If not:
+        //    throw new CannotPlaceOrderException('The price changed.', 'quote_changed');
+        // 3. Create the order with your own order code. Keep $reference as its hub reference,
+        //    the phone as E.164 (+91...), the address, $fields and each $items[n]['fields'].
+        //    cod: create it confirmed. prepaid: create it unpaid.
+        return [
+            'order' => $this->getOrder($order->id),  // with hubReference = $reference
+            'paymentUrl' => $paymentMethod === 'prepaid' ? $paymentLink : null,
+            'paymentExpiresAt' => null,
+        ];
+    }
+}
+```
+
+- The customer is `['phone' => '+91…', 'name' => …, 'address' => [...]]`, and the address is `['line1', 'line2', 'landmark', 'city', 'state', 'postalCode']`. `line2`, `landmark` and `state` may be null.
+- **One order per reference.** The connector holds a short lock per reference, but your store must also find an earlier order by its reference and return it.
+- Throw `CannotPlaceOrderException($message, $code)` to refuse. The message is for the customer, so write it for them. Codes: `quote_changed`, `quote_expired`, `slot_unavailable`, `cod_not_allowed`, `other`. Aisenger quotes again or sends the checkout link.
+- When an online payment succeeds, send `order.status_changed` with `payment.status = paid`. Aisenger then sends the customer the payment-received message.
 
 ### Step 4. Test the connection
 
@@ -285,12 +350,14 @@ The Hub calls these routes, each signed with the shared secret (the package chec
 | `POST /hub/v1/checkout-link`           | `checkoutLink(array $items, ?array $customer, ?string $reference)`, or `checkoutLinkWithFields(…, array $fields)` with `CheckoutFields` |
 | `GET /hub/v1/checkout-fields`          | `checkoutFields()` with `CheckoutFields` (otherwise an empty list)                                                                      |
 | `POST /hub/v1/delivery-check`          | `checkDelivery(array $query)` with `ChecksDelivery` (otherwise 501)                                                                     |
+| `POST /hub/v1/order-quote`             | `quoteOrder(array $items, ?array $customer, array $fields)` with `PlacesOrders` (otherwise 501)                                         |
+| `POST /hub/v1/orders`                  | `placeOrder(…, string $reference, array $fields, string $paymentMethod, string $quoteId)` with `PlacesOrders` (otherwise 501)           |
 | `GET /hub/v1/orders/{id}`              | `getOrder(string $id)`                                                                                                                  |
 | `GET /hub/v1/orders?phone=`            | `findOrdersByPhone(string $phone)`                                                                                                      |
 | `POST /hub/v1/orders/{id}/confirm-cod` | `confirmCodOrder(string $id)`                                                                                                           |
 | `POST /hub/v1/orders/{id}/cancel`      | `cancelOrder(string $id, string $reason)` (only after a manager approved it)                                                            |
 
-Throw `Aisenger\HubConnector\Exceptions\NotFoundException` for an unknown id.
+Throw `Aisenger\HubConnector\Exceptions\NotFoundException` for an unknown id (404), and `CannotPlaceOrderException` to refuse a quote or an order (409, with your message and code).
 
 **Signature:** `X-Hub-Key`, `X-Hub-Timestamp` (Unix seconds) and `X-Hub-Signature: v1=<hex HMAC-SHA256(secret, "<timestamp>\n<METHOD>\n<path with query>\n<sha256(body)>")>`. Requests more than 5 minutes old, or seen before, are refused, so keep the server clock right (NTP).
 
