@@ -18,7 +18,7 @@ use Aisenger\HubConnector\Support\Hub;
  *   }
  *
  * Event types: product.updated, product.deleted, stock.changed, order.created,
- * order.status_changed, shipment.updated.
+ * order.status_changed, shipment.updated (and checkout.started by hand, Hub::checkoutStarted).
  *
  * @mixin Model
  */

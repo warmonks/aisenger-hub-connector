@@ -89,6 +89,35 @@ class EventsTest extends TestCase
         });
     }
 
+    public function test_a_website_checkout_is_sent_for_the_abandoned_cart_reminder(): void
+    {
+        $line = [
+            'productId' => '42',
+            'variantId' => null,
+            'title' => 'Red silk saree',
+            'quantity' => 1,
+            'unitPrice' => Hub::money(4999),
+            'total' => Hub::money(4999),
+        ];
+        Hub::checkoutStarted('cart-77', '98765 43210', ' Anu ', true, [$line], Hub::money(4999), 'https://shop.example.com/cart/77');
+        Http::assertSent(function (Request $r) {
+            $event = $r->data()['events'][0];
+            $checkout = $event['data']['checkout'];
+
+            return $event['type'] === 'checkout.started'
+                && $checkout['id'] === 'cart-77'
+                && $checkout['customerPhone'] === '+919876543210'
+                && $checkout['customerName'] === 'Anu'
+                && $checkout['whatsappOptIn'] === true
+                && $checkout['total'] === ['amount' => 499900, 'currency' => 'INR']
+                && $checkout['recoveryUrl'] === 'https://shop.example.com/cart/77'
+                && preg_match('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/', $checkout['startedAt']) === 1;
+        });
+
+        $this->expectException(\InvalidArgumentException::class);
+        Hub::checkoutStarted('cart-78', 'call me', null, true, [$line], Hub::money(4999), 'https://shop.example.com/cart/78');
+    }
+
     public function test_nothing_is_sent_until_configured(): void
     {
         config(['hub.key' => null]);

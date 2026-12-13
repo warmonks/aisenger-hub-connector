@@ -454,13 +454,42 @@ class Product extends Model
 }
 ```
 
-Event types: `product.updated`, `product.deleted`, `stock.changed`, `order.created`, `order.status_changed`, `shipment.updated`. Order and shipment events carry the whole order: `['order' => $commerce->getOrder($id)]`. For changes that do not go through a model (a courier webhook, for example), send one by hand:
+Event types: `product.updated`, `product.deleted`, `stock.changed`, `order.created`, `order.status_changed`, `shipment.updated`, and `checkout.started` (1.5.0+, see below). Order and shipment events carry the whole order: `['order' => $commerce->getOrder($id)]`. For changes that do not go through a model (a courier webhook, for example), send one by hand:
 
 ```php
 use Aisenger\HubConnector\Support\Hub;
 
 Hub::event('shipment.updated', $order->id, ['order' => app(\App\Hub\HubCommerce::class)->getOrder((string) $order->id)]);
 ```
+
+### Optional: abandoned checkouts (1.5.0+)
+
+Aisenger can remind a customer on WhatsApp who left checkout on your website without ordering (Automations → Abandoned cart). Call `Hub::checkoutStarted()` once the customer has typed their phone number on your checkout page, and again with the same id when the cart changes:
+
+```php
+use Aisenger\HubConnector\Support\Hub;
+
+Hub::checkoutStarted(
+    id: (string) $cart->id,
+    phone: $request->input('phone'),
+    name: $request->input('name'),
+    whatsappOptIn: $request->boolean('whatsapp_updates'), // a checkbox the customer ticks
+    lines: $cart->items->map(fn ($item) => [
+        'productId' => (string) $item->product_id,
+        'variantId' => $item->variant_id ? (string) $item->variant_id : null,
+        'title' => $item->title,
+        'quantity' => $item->quantity,
+        'unitPrice' => Hub::money($item->price),
+        'total' => Hub::money($item->price * $item->quantity),
+    ])->all(),
+    total: Hub::money($cart->total),
+    recoveryUrl: route('cart.recover', $cart->recovery_token), // opens this cart again
+);
+```
+
+- **Ask for consent.** WhatsApp only allows messages a customer agreed to. Show an unticked checkbox such as "Send me order updates and offers on WhatsApp"; without it the Hub never messages the customer.
+- **A recovery link.** The URL must open the same cart, ready to finish, even in another browser.
+- **Your `findOrdersByPhone`** must return the customer's new orders: before sending, the Hub asks it whether an order from that number came after the checkout began, and then sends nothing.
 
 Events go out on your queue (`HUB_QUEUE`, `HUB_QUEUE_CONNECTION`) and are retried for about a day if the Hub cannot be reached. Nothing is sent until `HUB_KEY` and `HUB_SECRET` are set.
 

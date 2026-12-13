@@ -96,6 +96,49 @@ final class Hub
     }
 
     /**
+     * Tells the Hub a customer began checkout on your website (1.5.0+), for the abandoned-cart
+     * reminder on WhatsApp. Call it once the customer has typed their phone number, and again
+     * with the same $id when the cart changes. The Hub messages the customer only when
+     * $whatsappOptIn is true, and only if no order from that number follows.
+     *
+     * @param  list<array<string, mixed>>  $lines  Order lines: productId, variantId, title,
+     *                                             quantity, unitPrice and total (Hub::money)
+     * @param  array{amount: int, currency: string}  $total  Hub::money($cart->total)
+     * @param  string  $recoveryUrl  Opens this cart again, ready to finish
+     */
+    public static function checkoutStarted(
+        string $id,
+        string $phone,
+        ?string $name,
+        bool $whatsappOptIn,
+        array $lines,
+        array $total,
+        string $recoveryUrl,
+        ?DateTimeInterface $startedAt = null,
+    ): void {
+        $e164 = self::phone($phone);
+        if ($e164 === null || preg_match('/^\+[1-9]\d{7,14}$/', $e164) !== 1) {
+            throw new \InvalidArgumentException("checkoutStarted: {$phone} is not a phone number");
+        }
+        if ($lines === []) {
+            throw new \InvalidArgumentException('checkoutStarted: the cart has no lines');
+        }
+        if (filter_var($recoveryUrl, FILTER_VALIDATE_URL) === false) {
+            throw new \InvalidArgumentException('checkoutStarted: the recovery URL is not a URL');
+        }
+        self::event('checkout.started', $id, ['checkout' => [
+            'id' => $id,
+            'customerPhone' => $e164,
+            'customerName' => $name !== null && trim($name) !== '' ? trim($name) : null,
+            'whatsappOptIn' => $whatsappOptIn,
+            'lines' => array_values($lines),
+            'total' => $total,
+            'recoveryUrl' => $recoveryUrl,
+            'startedAt' => self::date($startedAt ?? now()),
+        ]]);
+    }
+
+    /**
      * @param  array<string, mixed>  $data
      * @return array{id: string, type: string, occurredAt: string, data: array<string, mixed>}
      */

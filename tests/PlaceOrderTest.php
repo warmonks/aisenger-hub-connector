@@ -27,7 +27,7 @@ class PlaceOrderTest extends TestCase
         config(['hub.commerce' => FakeOrderingCommerce::class]);
     }
 
-    private function place(array $extra = [])
+    private function place(array $extra = [], ?int $now = null)
     {
         return $this->hubCall('POST', '/hub/v1/orders', [
             'items' => [['productId' => '42', 'variantId' => 'v1', 'quantity' => 1, 'fields' => ['cakeMessage' => 'Happy birthday']]],
@@ -37,7 +37,7 @@ class PlaceOrderTest extends TestCase
             'paymentMethod' => 'cod',
             'quoteId' => 'q-1',
             ...$extra,
-        ]);
+        ], $now);
     }
 
     public function test_a_store_that_does_not_place_orders_says_so(): void
@@ -108,8 +108,9 @@ class PlaceOrderTest extends TestCase
             ->assertJsonPath('order.status', 'confirmed')
             ->assertJsonPath('order.hubReference', 'ref-1')
             ->assertJsonPath('paymentUrl', null);
-        // A retry (a timeout, a double tap) returns the same order.
-        $this->place()->assertOk()->assertJsonPath('order.number', 'WM-100');
+        // A retry (a timeout, a double tap) returns the same order. It is signed a second later,
+        // as a real retry is: an identical signed request is refused as a replay.
+        $this->place([], time() + 1)->assertOk()->assertJsonPath('order.number', 'WM-100');
         $this->assertCount(1, FakeOrderingCommerce::$placed);
 
         $received = FakeOrderingCommerce::$placed['ref-1']['received'];
